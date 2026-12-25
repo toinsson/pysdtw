@@ -34,7 +34,7 @@ class SoftDTWcpu(Function):
         dtype = grad_output.dtype
         D, R, lengths, gamma, bandwidth = ctx.saved_tensors
         D_ = D.detach().cpu().numpy()
-        R_ = R.detach().cpu().numpy()
+        R_ = R.detach().cpu().numpy().copy()  # the kernel writes into R; copy so the saved tensor is untouched
         g_ = gamma.item()
         b_ = bandwidth.item()
         E = torch.Tensor(compute_softdtw_backward(D_, R_, lengths.numpy(), g_, b_)).to(dev).type(dtype)
@@ -88,6 +88,7 @@ def compute_softdtw_backward(D_, R, lengths, gamma, bandwidth):
 
         Ni, Mi = lengths[k]
         E[k, Ni+1, Mi+1] = 1
+        D[k, Ni+1, Mi+1] = 0  # virtual seed cell past the last valid cell: no cost, else padded pairs read a real cost
         R[k, :, Mi+1] = -np.inf
         R[k, Ni+1, :] = -np.inf
         R[k, Ni+1, Mi+1] = R[k, Ni, Mi]

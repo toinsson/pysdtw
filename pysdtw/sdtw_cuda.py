@@ -60,6 +60,7 @@ class SoftDTWcuda(Function):
             R[Bi, Mi+1, :] = -math.inf
             R[Bi, Mi+1, Ni+1] = R[Bi, Mi, Ni]
             E[Bi, Mi+1, Ni+1] = 1
+            D_[Bi, Mi+1, Ni+1] = 0  # virtual seed cell past the last valid cell: no cost, else padded pairs read a real cost
 
         compute_softdtw_backward_cuda[B, T](
             cuda.as_cuda_array(D_), cuda.as_cuda_array(R), 1.0 / gamma.item(), bandwidth.item(),
