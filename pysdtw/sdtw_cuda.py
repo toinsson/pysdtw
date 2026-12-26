@@ -16,8 +16,8 @@ class SoftDTWcuda(Function):
     def forward(ctx, D, lengths, gamma, bandwidth):
         dev = D.device
         dtype = D.dtype
-        gamma = torch.cuda.FloatTensor([gamma])
-        bandwidth = torch.cuda.FloatTensor([bandwidth])
+        gamma = torch.tensor([gamma], dtype=torch.float32, device=dev)
+        bandwidth = torch.tensor([bandwidth], dtype=torch.float32, device=dev)
 
         B, M, N = D.shape
         T = min(max(M, N), MAX_THREADS_PER_BLOCK)
