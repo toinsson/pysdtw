@@ -56,12 +56,13 @@ class SoftDTWcuda(Function):
         D_[:, 1:M + 1, 1:N + 1] = D
         E = torch.zeros((B, M + 2, N + 2), dtype=dtype, device=dev)
 
-        for Bi, (Mi, Ni) in enumerate(lengths):
-            R[Bi, :, Ni+1] = -math.inf
-            R[Bi, Mi+1, :] = -math.inf
-            R[Bi, Mi+1, Ni+1] = R[Bi, Mi, Ni]
-            E[Bi, Mi+1, Ni+1] = 1
-            D_[Bi, Mi+1, Ni+1] = 0  # virtual seed cell past the last valid cell: no cost, else padded pairs read a real cost
+        ar = torch.arange(B, device=dev)
+        Mi, Ni = lengths[:, 0], lengths[:, 1]
+        R[ar, :, Ni+1] = -math.inf
+        R[ar, Mi+1, :] = -math.inf
+        R[ar, Mi+1, Ni+1] = R[ar, Mi, Ni]
+        E[ar, Mi+1, Ni+1] = 1
+        D_[ar, Mi+1, Ni+1] = 0  # virtual seed cell past the last valid cell: no cost, else padded pairs read a real cost
 
         compute_softdtw_backward_cuda[B, T](
             cuda.as_cuda_array(D_), cuda.as_cuda_array(R), 1.0 / gamma.item(), bandwidth.item(),
@@ -69,7 +70,7 @@ class SoftDTWcuda(Function):
             cuda.as_cuda_array(E)
             )
 
-        E[torch.arange(B, device=dev), lengths[:, 0] + 1, lengths[:, 1] + 1] = 0  # the seed is only a source for the recursion; it must not appear in the returned gradient
+        E[ar, Mi+1, Ni+1] = 0  # the seed is only a source for the recursion; it must not appear in the returned gradient
 
         E = E[:, 1:M + 1, 1:N + 1]
         return grad_output.view(-1, 1, 1).expand_as(E) * E, None, None, None
