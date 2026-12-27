@@ -36,7 +36,7 @@ class TestPaddedBackward(unittest.TestCase):
         D0 = torch.rand(1, 10, 12, dtype=torch.float64)
         for name, dev, sdtw in engines():
             with self.subTest(engine=name):
-                D = D0.to(dev).requires_grad_(True)
+                D = D0.detach().to(dev).requires_grad_(True)
                 lengths = torch.tensor([[5, 7]], device=dev)
 
                 loss = sdtw(D, lengths, 1.0, 0.0).sum()
