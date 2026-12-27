@@ -69,8 +69,7 @@ class SoftDTWcuda(Function):
             cuda.as_cuda_array(E)
             )
 
-        for Bi, (Mi, Ni) in enumerate(lengths):
-            E[Bi, Mi+1, Ni+1] = 0  # the seed is only a source for the recursion; it must not appear in the returned gradient
+        E[torch.arange(B, device=dev), lengths[:, 0] + 1, lengths[:, 1] + 1] = 0  # the seed is only a source for the recursion; it must not appear in the returned gradient
 
         E = E[:, 1:M + 1, 1:N + 1]
         return grad_output.view(-1, 1, 1).expand_as(E) * E, None, None, None
