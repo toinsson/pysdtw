@@ -108,4 +108,5 @@ def compute_softdtw_backward(D_, R, lengths, gamma, bandwidth):
                 b = np.exp(b0)
                 c = np.exp(c0)
                 E[k, i, j] = E[k, i + 1, j] * a + E[k, i, j + 1] * b + E[k, i + 1, j + 1] * c
+        E[k, Ni+1, Mi+1] = 0  # the seed is only a source for the recursion; it must not appear in the returned gradient
     return E[:, 1:N + 1, 1:M + 1]

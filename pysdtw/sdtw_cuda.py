@@ -45,6 +45,7 @@ class SoftDTWcuda(Function):
         dev = grad_output.device
         dtype = grad_output.dtype
         D, R, lengths, gamma, bandwidth = ctx.saved_tensors
+        R = R.clone()  # the backward writes boundary values into R; copy so the saved tensor is untouched
 
         B, M, N = D.shape
         T = min(max(M, N), MAX_THREADS_PER_BLOCK)
@@ -67,6 +68,9 @@ class SoftDTWcuda(Function):
             cuda.as_cuda_array(lengths), n_passes, n_antidiag,
             cuda.as_cuda_array(E)
             )
+
+        for Bi, (Mi, Ni) in enumerate(lengths):
+            E[Bi, Mi+1, Ni+1] = 0  # the seed is only a source for the recursion; it must not appear in the returned gradient
 
         E = E[:, 1:M + 1, 1:N + 1]
         return grad_output.view(-1, 1, 1).expand_as(E) * E, None, None, None
