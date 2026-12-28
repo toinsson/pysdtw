@@ -6,7 +6,7 @@ from torch.autograd import Function
 import math
 
 
-MAX_THREADS_PER_BLOCK = 1024
+MAX_THREADS_PER_BLOCK = 512  # 1024 exceeds the 64K-register block limit for these kernels
 
 
 class SoftDTWcuda(Function):
@@ -16,8 +16,8 @@ class SoftDTWcuda(Function):
     def forward(ctx, D, lengths, gamma, bandwidth):
         dev = D.device
         dtype = D.dtype
-        gamma = torch.tensor([gamma], dtype=torch.float32, device=dev)
-        bandwidth = torch.tensor([bandwidth], dtype=torch.float32, device=dev)
+        gamma = torch.tensor([gamma], dtype=dtype, device=dev)
+        bandwidth = torch.tensor([bandwidth], dtype=dtype, device=dev)
 
         B, M, N = D.shape
         T = min(max(M, N), MAX_THREADS_PER_BLOCK)
@@ -36,7 +36,7 @@ class SoftDTWcuda(Function):
         ctx.save_for_backward(D, R.clone(), lengths, gamma, bandwidth)
 
         Ms, Ns = lengths[:,0], lengths[:,1]
-        res = R[:, Ms, Ns].diag()
+        res = R[torch.arange(B, device=dev), Ms, Ns]
 
         return res
 
@@ -96,8 +96,8 @@ def compute_softdtw_cuda(D, gamma, bandwidth, mn, n_passes, n_antidiag, R):
     for a in range(n_antidiag):
         for p in range(n_passes):
 
-            I = a - thread_id - p*MAX_THREADS_PER_BLOCK
-            J = thread_id + p*MAX_THREADS_PER_BLOCK
+            I = a - thread_id - p*cuda.blockDim.x
+            J = thread_id + p*cuda.blockDim.x
 
             if (I + J == a) and (I < Mi and J < Ni) and (I > -1):
                 i, j = I + 1, J + 1
@@ -108,6 +108,7 @@ def compute_softdtw_cuda(D, gamma, bandwidth, mn, n_passes, n_antidiag, R):
                 r1 = -R[Bi, i - 1, j] * inv_gamma
                 r2 = -R[Bi, i, j - 1] * inv_gamma
                 rmax = max(max(r0, r1), r2)
+                if rmax == -math.inf: continue  # unreachable: keep R = +inf
                 rsum = math.exp(r0 - rmax) + math.exp(r1 - rmax) + math.exp(r2 - rmax)
                 softmin = -gamma * (math.log(rsum) + rmax)
                 R[Bi, i, j] = D[Bi, i - 1, j - 1] + softmin
@@ -124,14 +125,15 @@ def compute_softdtw_backward_cuda(D, R, inv_gamma, bandwidth, mn, n_passes, n_an
     for a in range(n_antidiag):
         rev_a = n_antidiag - a - 1
         for p in range(n_passes):
-            I = rev_a - thread_id - p*MAX_THREADS_PER_BLOCK
-            J = thread_id + p*MAX_THREADS_PER_BLOCK
+            I = rev_a - thread_id - p*cuda.blockDim.x
+            J = thread_id + p*cuda.blockDim.x
 
             if (I + J == rev_a) and (I < Mi and J < Ni) and (I > -1):
                 i, j = I + 1, J + 1
 
                 if math.isinf(R[Bi, i, j]):
                     R[Bi, i, j] = -math.inf
+                    continue  # unreachable: E stays 0
 
                 if sakoe_chiba_condition(i, j, Mi, Ni, bandwidth): continue
 

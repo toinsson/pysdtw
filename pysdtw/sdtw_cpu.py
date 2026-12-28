@@ -13,18 +13,18 @@ class SoftDTWcpu(Function):
     def forward(ctx, D, lengths, gamma, bandwidth):
         dev = D.device
         dtype = D.dtype
-        gamma = torch.Tensor([gamma]).to(dev).type(dtype)  # dtype fixed
-        bandwidth = torch.Tensor([bandwidth]).to(dev).type(dtype)
+        gamma = torch.tensor([gamma], dtype=dtype, device=dev)
+        bandwidth = torch.tensor([bandwidth], dtype=dtype, device=dev)
         D_ = D.detach().cpu().numpy()
         g_ = gamma.item()
         b_ = bandwidth.item()
 
-        R = torch.Tensor(compute_softdtw(D_, lengths.numpy(), g_, b_)).to(dev).type(dtype)
+        R = torch.as_tensor(compute_softdtw(D_, lengths.numpy(), g_, b_), dtype=dtype, device=dev)
 
         ctx.save_for_backward(D, R, lengths, gamma, bandwidth)
 
         Ms, Ns = lengths[:,0], lengths[:,1]
-        res = R[:, Ms, Ns].diag()
+        res = R[torch.arange(D.shape[0], device=dev), Ms, Ns]
 
         return res
 
@@ -37,7 +37,7 @@ class SoftDTWcpu(Function):
         R_ = R.detach().cpu().numpy().copy()  # the kernel writes into R; copy so the saved tensor is untouched
         g_ = gamma.item()
         b_ = bandwidth.item()
-        E = torch.Tensor(compute_softdtw_backward(D_, R_, lengths.numpy(), g_, b_)).to(dev).type(dtype)
+        E = torch.as_tensor(compute_softdtw_backward(D_, R_, lengths.numpy(), g_, b_), dtype=dtype, device=dev)
         return grad_output.view(-1, 1, 1).expand_as(E) * E, None, None, None
 
 
@@ -69,6 +69,7 @@ def compute_softdtw(D, lengths, gamma, bandwidth):
                 r1 = -R[b, i - 1, j] / gamma
                 r2 = -R[b, i, j - 1] / gamma
                 rmax = max(max(r0, r1), r2)
+                if rmax == -np.inf: continue  # unreachable: keep R = +inf
                 rsum = np.exp(r0 - rmax) + np.exp(r1 - rmax) + np.exp(r2 - rmax)
                 softmin = - gamma * (np.log(rsum) + rmax)
                 R[b, i, j] = D[b, i - 1, j - 1] + softmin
@@ -98,6 +99,7 @@ def compute_softdtw_backward(D_, R, lengths, gamma, bandwidth):
 
                 if np.isinf(R[k, i, j]):
                     R[k, i, j] = -np.inf
+                    continue  # unreachable: E stays 0
 
                 if sakoe_chiba_condition(i, j, N, M, bandwidth): continue
 
