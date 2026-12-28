@@ -6,7 +6,7 @@ from torch.autograd import Function
 import math
 
 
-MAX_THREADS_PER_BLOCK = 1024
+MAX_THREADS_PER_BLOCK = 512  # 1024 exceeds the 64K-register block limit for these kernels
 
 
 class SoftDTWcuda(Function):
@@ -16,8 +16,8 @@ class SoftDTWcuda(Function):
     def forward(ctx, D, lengths, gamma, bandwidth):
         dev = D.device
         dtype = D.dtype
-        gamma = torch.cuda.FloatTensor([gamma])
-        bandwidth = torch.cuda.FloatTensor([bandwidth])
+        gamma = torch.tensor([gamma], dtype=dtype, device=dev)
+        bandwidth = torch.tensor([bandwidth], dtype=dtype, device=dev)
 
         B, M, N = D.shape
         T = min(max(M, N), MAX_THREADS_PER_BLOCK)
@@ -36,7 +36,7 @@ class SoftDTWcuda(Function):
         ctx.save_for_backward(D, R.clone(), lengths, gamma, bandwidth)
 
         Ms, Ns = lengths[:,0], lengths[:,1]
-        res = R[:, Ms, Ns].diag()
+        res = R[torch.arange(B, device=dev), Ms, Ns]
 
         return res
 
@@ -45,6 +45,7 @@ class SoftDTWcuda(Function):
         dev = grad_output.device
         dtype = grad_output.dtype
         D, R, lengths, gamma, bandwidth = ctx.saved_tensors
+        R = R.clone()  # the backward writes boundary values into R; copy so the saved tensor is untouched
 
         B, M, N = D.shape
         T = min(max(M, N), MAX_THREADS_PER_BLOCK)
@@ -55,17 +56,21 @@ class SoftDTWcuda(Function):
         D_[:, 1:M + 1, 1:N + 1] = D
         E = torch.zeros((B, M + 2, N + 2), dtype=dtype, device=dev)
 
-        for Bi, (Mi, Ni) in enumerate(lengths):
-            R[Bi, :, Ni+1] = -math.inf
-            R[Bi, Mi+1, :] = -math.inf
-            R[Bi, Mi+1, Ni+1] = R[Bi, Mi, Ni]
-            E[Bi, Mi+1, Ni+1] = 1
+        ar = torch.arange(B, device=dev)
+        Mi, Ni = lengths[:, 0], lengths[:, 1]
+        R[ar, :, Ni+1] = -math.inf
+        R[ar, Mi+1, :] = -math.inf
+        R[ar, Mi+1, Ni+1] = R[ar, Mi, Ni]
+        E[ar, Mi+1, Ni+1] = 1
+        D_[ar, Mi+1, Ni+1] = 0  # virtual seed cell past the last valid cell: no cost, else padded pairs read a real cost
 
         compute_softdtw_backward_cuda[B, T](
             cuda.as_cuda_array(D_), cuda.as_cuda_array(R), 1.0 / gamma.item(), bandwidth.item(),
             cuda.as_cuda_array(lengths), n_passes, n_antidiag,
             cuda.as_cuda_array(E)
             )
+
+        E[ar, Mi+1, Ni+1] = 0  # the seed is only a source for the recursion; it must not appear in the returned gradient
 
         E = E[:, 1:M + 1, 1:N + 1]
         return grad_output.view(-1, 1, 1).expand_as(E) * E, None, None, None
@@ -91,8 +96,8 @@ def compute_softdtw_cuda(D, gamma, bandwidth, mn, n_passes, n_antidiag, R):
     for a in range(n_antidiag):
         for p in range(n_passes):
 
-            I = a - thread_id - p*MAX_THREADS_PER_BLOCK
-            J = thread_id + p*MAX_THREADS_PER_BLOCK
+            I = a - thread_id - p*cuda.blockDim.x
+            J = thread_id + p*cuda.blockDim.x
 
             if (I + J == a) and (I < Mi and J < Ni) and (I > -1):
                 i, j = I + 1, J + 1
@@ -103,6 +108,7 @@ def compute_softdtw_cuda(D, gamma, bandwidth, mn, n_passes, n_antidiag, R):
                 r1 = -R[Bi, i - 1, j] * inv_gamma
                 r2 = -R[Bi, i, j - 1] * inv_gamma
                 rmax = max(max(r0, r1), r2)
+                if rmax == -math.inf: continue  # unreachable: keep R = +inf
                 rsum = math.exp(r0 - rmax) + math.exp(r1 - rmax) + math.exp(r2 - rmax)
                 softmin = -gamma * (math.log(rsum) + rmax)
                 R[Bi, i, j] = D[Bi, i - 1, j - 1] + softmin
@@ -119,14 +125,15 @@ def compute_softdtw_backward_cuda(D, R, inv_gamma, bandwidth, mn, n_passes, n_an
     for a in range(n_antidiag):
         rev_a = n_antidiag - a - 1
         for p in range(n_passes):
-            I = rev_a - thread_id - p*MAX_THREADS_PER_BLOCK
-            J = thread_id + p*MAX_THREADS_PER_BLOCK
+            I = rev_a - thread_id - p*cuda.blockDim.x
+            J = thread_id + p*cuda.blockDim.x
 
             if (I + J == rev_a) and (I < Mi and J < Ni) and (I > -1):
                 i, j = I + 1, J + 1
 
                 if math.isinf(R[Bi, i, j]):
                     R[Bi, i, j] = -math.inf
+                    continue  # unreachable: E stays 0
 
                 if sakoe_chiba_condition(i, j, Mi, Ni, bandwidth): continue
 
